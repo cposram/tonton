@@ -10,41 +10,20 @@ from pypdf import PdfReader, PdfWriter
 
 INJECT_JS = """
 async () => {
-  // 1. 偵測樂譜所在的 iframe（相容舊版 sheetplayer 與新版內嵌框架）
-  let iframe = document.querySelector('iframe[src*="sheetplayer"]');
-  if (!iframe) {
-    for (const f of document.querySelectorAll('iframe')) {
-      try {
-        if (f.contentDocument && f.contentDocument.querySelector('svg, [class*="stave"], [class*="score"], [class*="sheet"]')) {
-          iframe = f;
-          break;
-        }
-      } catch (e) {}
-    }
-  }
-
-  const doc = iframe ? iframe.contentDocument : document;
-  const win = iframe ? iframe.contentWindow : window;
-  if (!doc || !win) throw new Error('找不到樂譜框架');
-
-  // 捲動到底部確保所有頁面元素完成渲染
-  win.scrollTo(0, doc.body.scrollHeight);
+  // 1. 捲動頁面觸發所有延遲載入的樂譜區塊
+  window.scrollTo(0, document.body.scrollHeight);
   await new Promise(r => setTimeout(r, 800));
-  win.scrollTo(0, 0);
+  window.scrollTo(0, 0);
 
   // 2. 搜集所有樂譜字型 URL（含網路資源與 @font-face 規則）
   const fontUrlSet = new Set();
-  const collectResources = (w) => {
-    try {
-      w.performance.getEntriesByType('resource').forEach((r) => {
-        if (r.initiatorType === 'font' || /\\.(woff2?|ttf|otf)(\\?|#|$)/i.test(r.name)) {
-          fontUrlSet.add(r.name);
-        }
-      });
-    } catch (e) {}
-  };
-  collectResources(win);
-  collectResources(window);
+  try {
+    window.performance.getEntriesByType('resource').forEach((r) => {
+      if (r.initiatorType === 'font' || /\\.(woff2?|ttf|otf)(\\?|#|$)/i.test(r.name)) {
+        fontUrlSet.add(r.name);
+      }
+    });
+  } catch (e) {}
 
   const extractFontUrlsFromCss = (cssText, baseUrl) => {
     const blockRegex = /@font-face\\s*\\{[\\s\\S]*?\\}/gi;
@@ -62,29 +41,27 @@ async () => {
     }
   };
 
-  for (const targetDoc of [doc, document]) {
-    targetDoc.querySelectorAll('style').forEach((s) =>
-      extractFontUrlsFromCss(s.textContent, targetDoc.location.href)
-    );
-    for (const sheet of Array.from(targetDoc.styleSheets)) {
-      try {
-        Array.from(sheet.cssRules).forEach((rule) => {
-          if (rule.type === CSSRule.FONT_FACE_RULE) {
-            extractFontUrlsFromCss(rule.cssText, sheet.href || targetDoc.location.href);
-          }
-        });
-      } catch (e) {
-        if (sheet.href) {
-          try {
-            const cssText = await (await fetch(sheet.href)).text();
-            extractFontUrlsFromCss(cssText, sheet.href);
-          } catch (err) {}
+  document.querySelectorAll('style').forEach((s) =>
+    extractFontUrlsFromCss(s.textContent, document.location.href)
+  );
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      Array.from(sheet.cssRules).forEach((rule) => {
+        if (rule.type === CSSRule.FONT_FACE_RULE) {
+          extractFontUrlsFromCss(rule.cssText, sheet.href || document.location.href);
         }
+      });
+    } catch (e) {
+      if (sheet.href) {
+        try {
+          const cssText = await (await fetch(sheet.href)).text();
+          extractFontUrlsFromCss(cssText, sheet.href);
+        } catch (err) {}
       }
     }
   }
 
-  // 3. 以新字型名稱重新掛載，繞過 @media print 字型替換
+  // 3. 以新字型名稱重新掛載，繞過 @media print 字型覆寫
   const loadedFamilies = [];
   let idx = 0;
   for (const url of fontUrlSet) {
@@ -92,12 +69,12 @@ async () => {
       const fam = `__MusicFontFix_${idx++}__`;
       const face = new FontFace(fam, `url("${url}")`);
       await face.load();
-      doc.fonts.add(face);
+      document.fonts.add(face);
       loadedFamilies.push(fam);
     } catch (e) {}
   }
 
-  // 4. 標記樂譜字型元素並移除浮水印與巨型 g 字元
+  // 4. 標記樂譜字型元素並隱藏浮水印與巨型 g 字元
   const stdFontRegex = /^(arial|helvetica|pingfang|microsoft|simsun|simhei|heiti|songti|times|sans-serif|serif|monospace|system-ui|-apple-system)/i;
   const isMusicFont = (fontFamilyStr) => {
     if (!fontFamilyStr) return false;
@@ -109,9 +86,9 @@ async () => {
     root.querySelectorAll('*').forEach((el) => {
       if (el.shadowRoot) walk(el.shadowRoot);
 
-      const cs = win.getComputedStyle(el);
-      const csBefore = win.getComputedStyle(el, '::before');
-      const csAfter = win.getComputedStyle(el, '::after');
+      const cs = window.getComputedStyle(el);
+      const csBefore = window.getComputedStyle(el, '::before');
+      const csAfter = window.getComputedStyle(el, '::after');
 
       if (isMusicFont(cs.fontFamily) || isMusicFont(csBefore.fontFamily) || isMusicFont(csAfter.fontFamily)) {
         el.setAttribute('data-music-font', '1');
@@ -131,14 +108,49 @@ async () => {
       }
     });
   };
-  walk(doc);
+  walk(document);
 
-  // 5. 注入展開與去背景浮水印樣式
+  // 5. 若為內嵌式網頁（無獨立 sheetplayer 網址），僅保留包含樂譜 SVG 的主容器
+  const svgs = Array.from(document.querySelectorAll('svg')).filter(s => s.getBoundingClientRect().height > 30);
+  if (svgs.length > 0 && !location.pathname.includes('sheetplayer')) {
+    let container = svgs[0].parentElement;
+    while (container && container !== document.body) {
+      if (container.querySelectorAll('svg').length >= svgs.length) break;
+      container = container.parentElement;
+    }
+    if (container && container !== document.body) {
+      const keepSet = new Set();
+      let curr = container;
+      while (curr) {
+        keepSet.add(curr);
+        curr = curr.parentElement;
+      }
+      document.querySelectorAll('*').forEach((el) => {
+        if (!keepSet.has(el) && !container.contains(el)) {
+          el.style.setProperty('display', 'none', 'important');
+        }
+      });
+      keepSet.forEach((el) => {
+        if (el !== document.documentElement) {
+          el.style.setProperty('display', 'block', 'important');
+          el.style.setProperty('position', 'static', 'important');
+          el.style.setProperty('width', '100%', 'important');
+          el.style.setProperty('height', 'auto', 'important');
+          el.style.setProperty('max-height', 'none', 'important');
+          el.style.setProperty('margin', '0', 'important');
+          el.style.setProperty('padding', '0', 'important');
+          el.style.setProperty('overflow', 'visible', 'important');
+        }
+      });
+    }
+  }
+
+  // 6. 注入字型鎖定與去浮水印樣式
   const fontChain = loadedFamilies.length
     ? `${loadedFamilies.map((f) => `"${f}"`).join(', ')}, var(--orig-music-font)`
     : `var(--orig-music-font)`;
 
-  const style = doc.createElement('style');
+  const style = document.createElement('style');
   style.textContent = `
     * { background-image: none !important; }
     [data-music-font="1"], [data-music-font="1"]::before, [data-music-font="1"]::after {
@@ -150,6 +162,7 @@ async () => {
       margin: 0 !important;
       padding: 0 !important;
       overflow: visible !important;
+      background: #ffffff !important;
     }
     #app, [class*="player"], [class*="sheet"], [class*="score"], [class*="box"], [class*="wrap"], [class*="content"] {
       height: auto !important;
@@ -166,52 +179,12 @@ async () => {
       page-break-inside: avoid !important;
     }
   `;
-  doc.head.appendChild(style);
-
-  await new Promise(r => setTimeout(r, 400));
-
-  // 6. 隔離樂譜框架（隱藏外層網站選單與側邊欄，確保 page.pdf() 只輸出純樂譜）
-  if (iframe) {
-    const fullHeight = doc.body.scrollHeight + 20;
-    const keepSet = new Set();
-    let curr = iframe;
-    while (curr) {
-      keepSet.add(curr);
-      curr = curr.parentElement;
-    }
-
-    document.querySelectorAll('*').forEach((el) => {
-      if (!keepSet.has(el) && !iframe.contains(el)) {
-        el.style.setProperty('display', 'none', 'important');
-      }
-    });
-
-    keepSet.forEach((el) => {
-      if (el !== iframe && el !== document.documentElement) {
-        el.style.setProperty('display', 'block', 'important');
-        el.style.setProperty('position', 'static', 'important');
-        el.style.setProperty('width', '100%', 'important');
-        el.style.setProperty('height', 'auto', 'important');
-        el.style.setProperty('max-height', 'none', 'important');
-        el.style.setProperty('margin', '0', 'important');
-        el.style.setProperty('padding', '0', 'important');
-        el.style.setProperty('overflow', 'visible', 'important');
-      }
-    });
-
-    iframe.style.setProperty('display', 'block', 'important');
-    iframe.style.setProperty('position', 'relative', 'important');
-    iframe.style.setProperty('width', '100%', 'important');
-    iframe.style.setProperty('height', `${fullHeight}px`, 'important');
-    iframe.style.setProperty('max-height', 'none', 'important');
-    iframe.style.setProperty('border', 'none', 'important');
-    iframe.style.setProperty('margin', '0', 'important');
-    iframe.style.setProperty('padding', '0', 'important');
-  }
+  document.head.appendChild(style);
 
   return {
     fontsLoaded: loadedFamilies.length,
-    hasIframe: Boolean(iframe)
+    svgCount: document.querySelectorAll('svg').length,
+    bodyHeight: document.body.scrollHeight
   };
 }
 """
@@ -232,7 +205,6 @@ def trim_trailing_blank_page(raw_pdf: Path, final_pdf: Path) -> int:
         text = (last_page.extract_text() or "").strip()
         contents = last_page.get_contents()
         stream_size = len(contents.get_data()) if contents else 0
-        # 若最後一頁無任何文字且向量指令極少，判定為容器溢位產生的空白頁並切除
         if not text and stream_size < 800:
             keep_count = total - 1
 
@@ -252,7 +224,6 @@ def main():
     parser.add_argument("--job-id", required=True)
     args = parser.parse_args()
 
-    # 若貼入手機版網址，自動轉為電腦版網址
     parsed = urlparse(args.url.strip())
     target_url = args.url.strip().replace("://m.gangqinpu.com/", "://www.gangqinpu.com/")
     if not parsed.scheme:
@@ -282,10 +253,10 @@ def main():
             ),
         )
         page = context.new_page()
-        page.goto(target_url, wait_until="networkidle", timeout=60000)
-        page.wait_for_timeout(2500)
+        page.goto(target_url, wait_until="domcontentloaded", timeout=60000)
 
-        # 擷取曲名作為 PDF 檔名
+        # 擷取曲名
+        page.wait_for_selector("h1", timeout=20000)
         raw_title = page.evaluate(
             """() => {
               const h1 = document.querySelector('h1');
@@ -295,6 +266,28 @@ def main():
         )
         safe_title = sanitize_filename(raw_title)
         final_pdf_path = out_dir / f"{safe_title}.pdf"
+
+        # 檢查是否有獨立的 sheetplayer iframe，若有則直接導向內層播放器網址避免嵌套空白
+        iframe_src = page.evaluate(
+            """() => {
+              const f = document.querySelector('iframe[src*="sheetplayer"]');
+              return f ? f.src : null;
+            }"""
+        )
+        if iframe_src:
+            print(f"Navigating directly to sheetplayer: {iframe_src}")
+            page.goto(iframe_src, wait_until="domcontentloaded", referer=target_url, timeout=60000)
+
+        # 主動等待五線譜 SVG 實際渲染完成（最多等 30 秒，解決跨海載入延遲導致空白頁的問題）
+        page.wait_for_function(
+            """() => {
+              const svgs = Array.from(document.querySelectorAll('svg'));
+              const validSvgs = svgs.filter(s => s.getBoundingClientRect().height > 20);
+              return validSvgs.length >= 1 && document.body.scrollHeight > 300;
+            }""",
+            timeout=30000,
+        )
+        page.wait_for_timeout(1200)
 
         info = page.evaluate(INJECT_JS)
         print(f"Injected successfully: {info}, title: {safe_title}")
@@ -308,6 +301,9 @@ def main():
         )
         browser.close()
 
+    if not raw_pdf_path.exists() or raw_pdf_path.stat().st_size < 5000:
+        raise RuntimeError(f"產出的 PDF 異常過小 ({raw_pdf_path.stat().st_size if raw_pdf_path.exists() else 0} bytes)，樂譜可能未成功渲染")
+
     final_pages = trim_trailing_blank_page(raw_pdf_path, final_pdf_path)
     raw_pdf_path.unlink(missing_ok=True)
 
@@ -318,7 +314,7 @@ def main():
         "pages": final_pages,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Saved {final_pdf_path} ({final_pages} pages)")
+    print(f"Saved {final_pdf_path} ({final_pages} pages, {final_pdf_path.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
