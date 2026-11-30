@@ -12,9 +12,6 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
-
 jobs:
   build-pdf:
     runs-on: ubuntu-latest
@@ -37,11 +34,9 @@ jobs:
         run: |
           python scripts/export_pdf.py --url "${{ inputs.url }}" --job-id "${{ inputs.job_id }}"
 
-      - name: Commit and push PDF output
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add output/
-          git commit -m "chore: export pdf ${{ inputs.job_id }}"
-          git pull --rebase origin HEAD || true
-          git push origin HEAD
+      - name: Upload PDF artifact (auto-expires in 1 day)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-${{ inputs.job_id }}
+          path: output/${{ inputs.job_id }}/
+          retention-days: 1
