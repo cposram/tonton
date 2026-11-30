@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>蟲蟲鋼琴雲端 PDF 自動匯出器</title>
+  <title>蟲蟲鋼琴 PDF 自動匯出器</title>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <style>
     :root {
       --primary: #2563eb;
@@ -12,14 +13,13 @@
       --card: #ffffff;
       --border: #e2e8f0;
       --text: #0f172a;
-      --muted: #64748b;
     }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
-      max-width: 640px;
-      margin: 48px auto;
+      max-width: 600px;
+      margin: 64px auto;
       padding: 0 20px;
       line-height: 1.6;
     }
@@ -27,8 +27,7 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 24px;
-      margin-bottom: 18px;
+      padding: 28px;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
     }
     h2 {
@@ -39,26 +38,21 @@
       display: block;
       font-size: 14px;
       font-weight: 600;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
     }
     input {
       width: 100%;
       box-sizing: border-box;
-      padding: 10px 12px;
+      padding: 11px 13px;
       font-size: 14px;
       border: 1px solid #cbd5e1;
       border-radius: 8px;
-      margin-bottom: 14px;
+      margin-bottom: 16px;
     }
     input:focus {
       outline: none;
       border-color: var(--primary);
       box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-    }
-    .row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
     }
     button {
       width: 100%;
@@ -99,15 +93,6 @@
       color: #047857;
       border: 1px solid #a7f3d0;
     }
-    details {
-      font-size: 13px;
-      color: var(--muted);
-    }
-    summary {
-      cursor: pointer;
-      font-weight: 600;
-      margin-bottom: 10px;
-    }
   </style>
 </head>
 <body>
@@ -126,53 +111,22 @@
     <div id="statusBox" class="status"></div>
   </div>
 
-  <div class="card">
-    <details id="settingsPanel">
-      <summary>GitHub 連線設定（首次使用填寫一次，自動儲存在本機瀏覽器）</summary>
-      <div class="row">
-        <div>
-          <label for="ghOwner">GitHub 帳號 (Owner)</label>
-          <input id="ghOwner" type="text" placeholder="your-username" />
-        </div>
-        <div>
-          <label for="ghRepo">儲存庫名稱 (Repo)</label>
-          <input id="ghRepo" type="text" placeholder="gangqinpu-pdf" />
-        </div>
-      </div>
-      <label for="ghToken">GitHub Personal Access Token (需具備 Actions 與 Contents 讀寫權限)</label>
-      <input id="ghToken" type="password" placeholder="github_pat_..." />
-    </details>
-  </div>
-
   <script>
-    const ownerEl = document.getElementById('ghOwner');
-    const repoEl = document.getElementById('ghRepo');
-    const tokenEl = document.getElementById('ghToken');
+    const OWNER = 'cposram';
+    const REPO = 'tonton';
+    const STORAGE_KEY = 'gqp_secret_key';
+
     const statusBox = document.getElementById('statusBox');
     const submitBtn = document.getElementById('submitBtn');
 
-    // 自動從 GitHub Pages 網址推斷 Owner 與 Repo，並載入已儲存設定
-    (function initConfig() {
-      const host = window.location.hostname;
-      const pathParts = window.location.pathname.split('/').filter(Boolean);
-      const inferredOwner = host.endsWith('.github.io') ? host.split('.')[0] : '';
-      const inferredRepo = pathParts[0] || '';
-
-      ownerEl.value = localStorage.getItem('gqp_owner') || inferredOwner;
-      repoEl.value = localStorage.getItem('gqp_repo') || inferredRepo;
-      tokenEl.value = localStorage.getItem('gqp_token') || '';
-
-      if (!ownerEl.value || !repoEl.value || !tokenEl.value) {
-        document.getElementById('settingsPanel').open = true;
+    // 支援透過一次性私密網址 (#key=你的Token) 自動寫入本機瀏覽器並清除網址列痕跡
+    (function captureSecretKeyFromHash() {
+      const hash = window.location.hash || '';
+      const match = hash.match(/key=([^&]+)/);
+      if (match && match[1]) {
+        localStorage.setItem(STORAGE_KEY, decodeURIComponent(match[1].trim()));
+        history.replaceState(null, '', window.location.pathname + window.location.search);
       }
-
-      [ownerEl, repoEl, tokenEl].forEach((el) => {
-        el.addEventListener('change', () => {
-          localStorage.setItem('gqp_owner', ownerEl.value.trim());
-          localStorage.setItem('gqp_repo', repoEl.value.trim());
-          localStorage.setItem('gqp_token', tokenEl.value.trim());
-        });
-      });
     })();
 
     function setStatus(msg, type = '') {
@@ -192,35 +146,24 @@
 
     async function startExport() {
       const scoreUrl = document.getElementById('scoreUrl').value.trim();
-      const owner = ownerEl.value.trim();
-      const repo = repoEl.value.trim();
-      const token = tokenEl.value.trim();
+      const token = (localStorage.getItem(STORAGE_KEY) || '').trim();
 
-      if (!scoreUrl) return setStatus('請先貼上蟲蟲鋼琴曲譜連結。', 'error');
-      if (!owner || !repo || !token) {
-        document.getElementById('settingsPanel').open = true;
-        return setStatus('請先填寫完整 GitHub Owner、Repo 與 Token。', 'error');
+      if (!token) {
+        return setStatus('此瀏覽器尚未綁定授權金鑰，請使用專屬 #key= 網址開啟一次。', 'error');
+      }
+      if (!scoreUrl) {
+        return setStatus('請先貼上蟲蟲鋼琴曲譜連結。', 'error');
       }
 
-      localStorage.setItem('gqp_owner', owner);
-      localStorage.setItem('gqp_repo', repo);
-      localStorage.setItem('gqp_token', token);
-
       const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const apiBase = `https://api.github.com/repos/${owner}/${repo}`;
+      const apiBase = `https://api.github.com/repos/${OWNER}/${REPO}`;
+      const triggerTime = Date.now() - 5000;
 
       submitBtn.disabled = true;
-      setStatus('正在連線至 GitHub 並查詢預設分支...');
+      setStatus('正在啟動雲端轉檔任務...');
 
       try {
-        // 1. 取得預設分支名稱 (main / master)
-        const repoRes = await ghFetch(apiBase, token);
-        if (!repoRes.ok) throw new Error(`無法存取儲存庫 (${repoRes.status})，請檢查 Token 權限與 Repo 名稱`);
-        const repoData = await repoRes.json();
-        const defaultBranch = repoData.default_branch || 'main';
-
-        // 2. 觸發 GitHub Actions workflow_dispatch
-        setStatus('已送出雲端轉檔指令，正在啟動無頭瀏覽器（約需 35～50 秒）...');
+        // 1. 觸發 workflow_dispatch
         const dispatchRes = await ghFetch(
           `${apiBase}/actions/workflows/export_pdf.yml/dispatches`,
           token,
@@ -228,63 +171,90 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              ref: defaultBranch,
+              ref: 'main',
               inputs: { url: scoreUrl, job_id: jobId }
             })
           }
         );
         if (!dispatchRes.ok) {
-          const errText = await dispatchRes.text();
-          throw new Error(`觸發 Action 失敗 (${dispatchRes.status}): ${errText}`);
+          throw new Error(`啟動任務失敗 (${dispatchRes.status})，請確認金鑰權限或是否已失效。`);
         }
 
-        // 3. 輪詢輸出目錄中的 meta.json（透過 API 讀取，免等 GitHub Pages CDN 快取）
+        // 2. 尋找本次觸發的 Action Run 並等待執行完成
         const startTime = Date.now();
-        const timeoutMs = 180000; // 最長等待 3 分鐘
-        let meta = null;
+        const timeoutMs = 180000;
+        let completedRun = null;
 
         while (Date.now() - startTime < timeoutMs) {
           await new Promise((r) => setTimeout(r, 3500));
           const elapsed = Math.round((Date.now() - startTime) / 1000);
-          setStatus(`雲端正在渲染五線譜並去除浮水印...（已耗時 ${elapsed} 秒）`);
+          setStatus(`雲端無頭瀏覽器正在渲染五線譜並去除浮水印...（已耗時 ${elapsed} 秒）`);
 
-          const metaRes = await ghFetch(
-            `${apiBase}/contents/output/${jobId}/meta.json?ref=${defaultBranch}&t=${Date.now()}`,
-            token,
-            { headers: { 'Accept': 'application/vnd.github.raw' } }
+          const runsRes = await ghFetch(
+            `${apiBase}/actions/workflows/export_pdf.yml/runs?event=workflow_dispatch&per_page=10&t=${Date.now()}`,
+            token
+          );
+          if (!runsRes.ok) continue;
+
+          const runsData = await runsRes.json();
+          const candidate = (runsData.workflow_runs || []).find(
+            (r) => new Date(r.created_at).getTime() >= triggerTime
           );
 
-          if (metaRes.ok) {
-            meta = await metaRes.json();
+          if (candidate && candidate.status === 'completed') {
+            if (candidate.conclusion !== 'success') {
+              throw new Error(`雲端轉檔失敗 (${candidate.conclusion})，該曲譜可能需要 VIP 或載入超時。`);
+            }
+            completedRun = candidate;
             break;
           }
         }
 
-        if (!meta) {
-          throw new Error('轉檔逾時，請至 GitHub Repo 的 Actions 頁面查看執行紀錄。');
+        if (!completedRun) {
+          throw new Error('轉檔逾時，請稍後再試。');
         }
 
-        // 4. 下載產出的 PDF 二進位檔並觸發瀏覽器自動存檔
-        setStatus(`轉檔完成（共 ${meta.pages} 頁），正在下載「${meta.filename}」...`);
-        const encodedFile = encodeURIComponent(meta.filename);
-        const pdfRes = await ghFetch(
-          `${apiBase}/contents/output/${jobId}/${encodedFile}?ref=${defaultBranch}`,
-          token,
-          { headers: { 'Accept': 'application/vnd.github.raw' } }
+        // 3. 取得暫存成品（Artifact）並於瀏覽器記憶體中自動解壓縮出 PDF
+        setStatus('渲染完成，正在擷取 PDF 檔案...');
+        const artRes = await ghFetch(
+          `${apiBase}/actions/runs/${completedRun.id}/artifacts?t=${Date.now()}`,
+          token
         );
-        if (!pdfRes.ok) throw new Error(`下載 PDF 失敗 (${pdfRes.status})`);
+        if (!artRes.ok) throw new Error('無法取得暫存檔案清單。');
 
-        const blob = await pdfRes.blob();
-        const blobUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+        const artData = await artRes.json();
+        const artifact = (artData.artifacts || []).find((a) => a.name === `pdf-${jobId}`) || (artData.artifacts || [])[0];
+        if (!artifact) throw new Error('找不到產出的 PDF 成品。');
+
+        const zipRes = await ghFetch(artifact.archive_download_url, token);
+        if (!zipRes.ok) throw new Error(`下載成品壓縮包失敗 (${zipRes.status})`);
+
+        const zipBuffer = await zipRes.arrayBuffer();
+        const zip = await JSZip.loadAsync(zipBuffer);
+
+        let filename = 'gangqinpu_score.pdf';
+        let pages = '?';
+        const metaEntry = Object.values(zip.files).find((f) => f.name.endsWith('meta.json'));
+        if (metaEntry) {
+          const meta = JSON.parse(await metaEntry.async('text'));
+          if (meta.filename) filename = meta.filename;
+          if (meta.pages) pages = meta.pages;
+        }
+
+        const pdfEntry = Object.values(zip.files).find((f) => f.name.endsWith('.pdf'));
+        if (!pdfEntry) throw new Error('壓縮包內找不到 PDF 檔案。');
+
+        const pdfBlob = await pdfEntry.async('blob');
+        const blobUrl = URL.createObjectURL(new Blob([pdfBlob], { type: 'application/pdf' }));
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = meta.filename;
+        a.download = filename;
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
 
-        setStatus(`已完成並自動下載：${meta.filename}（共 ${meta.pages} 頁）`, 'success');
+        setStatus(`已完成並自動下載：${filename}（共 ${pages} 頁）`, 'success');
       } catch (err) {
         setStatus(err.message || '發生未知錯誤', 'error');
       } finally {
