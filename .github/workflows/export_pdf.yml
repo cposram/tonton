@@ -1,0 +1,47 @@
+name: Export Gangqinpu PDF
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: '蟲蟲鋼琴曲譜網址'
+        required: true
+        type: string
+      job_id:
+        description: '任務識別碼'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies and Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      - name: Render and export clean PDF
+        run: |
+          python scripts/export_pdf.py --url "${{ inputs.url }}" --job-id "${{ inputs.job_id }}"
+
+      - name: Commit and push PDF output
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add output/
+          git commit -m "chore: export pdf ${{ inputs.job_id }}"
+          git pull --rebase origin HEAD || true
+          git push origin HEAD
